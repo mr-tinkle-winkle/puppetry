@@ -29,6 +29,8 @@ import custom_blocks
 from block_editor import BlockEditor
 from custom_block_dialog import CustomBlockDialog
 from macro_extras import PauseConditionsEditor, SavedVariablesEditor
+from input_profile_editor import (TYPE_INPUT_PROFILE, TYPE_LABELS, TYPE_MACRO, TYPES, RemapEditor, is_input_profile,
+                                  macro_type)
 from input_tools import ComboRecorder, DetectKey, HotkeyListener, MousePositionPoller, resolve_key_code
 from model import AppModel
 from reference import alias_targets
@@ -64,7 +66,10 @@ def sanitize_macro_name(name: str) -> str:
     return ident
 
 
-def blank_macro() -> dict:
+def blank_macro(kind: str = TYPE_MACRO) -> dict:
+    if kind == TYPE_INPUT_PROFILE:
+        return {"id": None, "name": "New Input Profile", "description": "", "type": TYPE_INPUT_PROFILE,
+                "combo": [], "trigger_edge": "down", "locked": False, "remaps": []}
     return {
         "id": None, "name": "New Macro", "description": "", "repeat_mode": "none",
         "combo": [], "trigger_edge": "down", "locked": False, "code": "",
@@ -154,6 +159,19 @@ class MacroEditorPage(QWidget):
         left.setAutoFillBackground(False)
         splitter.addWidget(left_scroll)
 
+        type_row = QHBoxLayout()
+        type_row.addWidget(QLabel("Type"))
+        self.type_combo = QComboBox()
+        self.type_combo.addItems(TYPE_LABELS)
+        self.type_combo.setStyleSheet(css)
+        self.type_combo.setToolTip("Macro: code that runs when its combo is pressed.\n"
+                                   "Input profile: no code -- a set of remaps (any input acts as any other "
+                                   "input or combo)\nthat its key, or the switch on the Macros page, turns on and off.")
+        self.type_combo.currentIndexChanged.connect(lambda _i: self._show_type())
+        type_row.addWidget(self.type_combo)
+        type_row.addStretch(1)
+        col.addLayout(type_row)
+
         col.addWidget(QLabel("Name"))
         self.name_edit = CustomLineEdit()
         col.addWidget(self.name_edit)
@@ -172,16 +190,19 @@ class MacroEditorPage(QWidget):
         cat_row.addWidget(self.category, stretch=1)
         col.addLayout(cat_row)
 
-        row = QHBoxLayout()
+        self.repeat_row = QWidget()
+        row = QHBoxLayout(self.repeat_row)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(QLabel("Repeat mode"))
         self.repeat = QComboBox()
         self.repeat.addItems(REPEAT_LABELS)
         self.repeat.setStyleSheet(css)
         row.addWidget(self.repeat)
         row.addStretch(1)
-        col.addLayout(row)
+        col.addWidget(self.repeat_row)
 
-        col.addWidget(QLabel("Key combo"))
+        self.combo_title = QLabel("Key combo")
+        col.addWidget(self.combo_title)
         combo_row = QHBoxLayout()
         self.combo_label = QLabel()
         self.combo_label.setWordWrap(True)
@@ -201,13 +222,15 @@ class MacroEditorPage(QWidget):
         combo_row.addWidget(self.clear_combo_btn)
         col.addLayout(combo_row)
 
-        pos_row = QHBoxLayout()
+        self.pos_row = QWidget()
+        pos_row = QHBoxLayout(self.pos_row)
+        pos_row.setContentsMargins(0, 0, 0, 0)
         pos_row.addWidget(QLabel("Mouse position"))
         self.mouse_pos = QLabel("—")
         self.mouse_pos.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.mouse_pos.setFont(QFont("monospace"))
         pos_row.addWidget(self.mouse_pos, stretch=1)
-        col.addLayout(pos_row)
+        col.addWidget(self.pos_row)
 
         # ------------------------------------------------------------ pause conditions / saved variables
         col.addWidget(section_title("Pause conditions"))
@@ -215,6 +238,13 @@ class MacroEditorPage(QWidget):
         self._pause_record_row = None
         self.pause_editor = PauseConditionsEditor(css, self._record_pause_keys)
         col.addWidget(self.pause_editor)
+        # everything below is for code macros only (hidden for input profiles)
+        outer_col = col
+        self.macro_only = QWidget()
+        outer_col.addWidget(self.macro_only)
+        col = QVBoxLayout(self.macro_only)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(pad // 2 + 4)
         col.addWidget(section_title("Saved variables"))
         self.saved_vars = SavedVariablesEditor()
         col.addWidget(self.saved_vars)
@@ -421,7 +451,7 @@ class MacroEditorPage(QWidget):
         add_row.addStretch(1)
         col.addLayout(add_row)
         self._alias_rows: list[tuple[CustomLineEdit, QComboBox, QWidget]] = []
-        col.addStretch(1)
+        outer_col.addStretch(1)
 
         # ------------------------------------------------------------ right: code
         right = QWidget()
@@ -478,7 +508,23 @@ class MacroEditorPage(QWidget):
         self._reparse_timer.setSingleShot(True)
         self._reparse_timer.setInterval(250)
         self._reparse_timer.timeout.connect(self._reparse_after_transcription)
-        splitter.addWidget(right)
+        # input profiles: the remap table instead of the code
+        self.remap_page = QWidget()
+        rp = QVBoxLayout(self.remap_page)
+        rp.setContentsMargins(pad // 2, 0, 0, 0)
+        rp.addWidget(section_title("Remaps"))
+        self.remap_editor = RemapEditor(self._record_pause_keys)
+        remap_scroll = SmoothScrollArea()
+        remap_scroll.setWidgetResizable(True)
+        remap_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        remap_scroll.setWidget(self.remap_editor)
+        for w in (remap_scroll, remap_scroll.viewport(), self.remap_editor):
+            w.setAutoFillBackground(False)
+        rp.addWidget(remap_scroll, stretch=1)
+        self.right_stack = QStackedWidget()
+        self.right_stack.addWidget(right)
+        self.right_stack.addWidget(self.remap_page)
+        splitter.addWidget(self.right_stack)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([520, 900])
@@ -509,10 +555,16 @@ class MacroEditorPage(QWidget):
 
     # ------------------------------------------------------------------ load / collect
 
-    def load_macro(self, macro_id: str | None) -> None:
+    def load_macro(self, macro_id: str | None, kind: str = TYPE_MACRO) -> None:
         existing = self.model.find(macro_id)
-        self.macro = copy.deepcopy(existing) if existing else blank_macro()
+        self.macro = copy.deepcopy(existing) if existing else blank_macro(kind)
         m = self.macro
+        self.type_combo.blockSignals(True)
+        self.type_combo.setCurrentIndex(TYPES.index(macro_type(m)))
+        self.type_combo.blockSignals(False)
+        tables = cfg.name_tables()
+        self.remap_editor.set_key_names(list(tables.get("keys", [])), tables.get("simplified", {}))
+        self.remap_editor.set_remaps(m.get("remaps", []))
         self.name_edit.setText(m.get("name", ""))
         self.desc_edit.setText(m.get("description", ""))
         self.category.blockSignals(True)
@@ -541,6 +593,7 @@ class MacroEditorPage(QWidget):
         self._view_mode = VIEW_TEXT
         self._refresh_block_context()
         self.set_view_mode(default_view_mode(self.model.state), quiet=True)
+        self._show_type()
 
         for _e, _c, w in self._alias_rows:
             w.setParent(None)
@@ -575,7 +628,25 @@ class MacroEditorPage(QWidget):
             m["pause_conditions"] = conds
         else:
             m.pop("pause_conditions", None)
+        if self.current_type() == TYPE_INPUT_PROFILE:
+            m["type"] = TYPE_INPUT_PROFILE
+            m["remaps"] = self.remap_editor.remaps()
+        else:
+            m["type"] = TYPE_MACRO
+            m.pop("remaps", None)
         return m
+
+    def current_type(self) -> str:
+        return TYPES[self.type_combo.currentIndex()]
+
+    def _show_type(self) -> None:
+        profile = self.current_type() == TYPE_INPUT_PROFILE
+        for w in (self.repeat_row, self.pos_row, self.macro_only):
+            w.setVisible(not profile)
+        self.combo_title.setText("Toggle key" if profile else "Key combo")
+        self.record_btn.setToolTip("Record the key or combo that turns this profile on and off" if profile
+                                   else "Record the key combo that runs this macro")
+        self.right_stack.setCurrentIndex(1 if profile else 0)
 
     def _collect_aliases(self) -> dict:
         out = {}
@@ -1053,7 +1124,7 @@ class MacroEditorPage(QWidget):
 
     def _refresh_block_context(self) -> None:
         mine = self.macro.get("id")
-        names = [sanitize_macro_name(m.get("name", "")) for m in self.model.macros() if m.get("id") != mine]
+        names = [sanitize_macro_name(m.get("name", "")) for m in self.model.macros() if m.get("id") != mine and not is_input_profile(m)]
         tables = cfg.name_tables()
         keys = list(tables.get("keys", []))
         if self.simplified_cb.isChecked():

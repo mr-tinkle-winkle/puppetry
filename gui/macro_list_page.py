@@ -12,6 +12,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QComboBox, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget
 
+import input_profile_editor as ipe
 from input_tools import ComboRecorder
 from model import AppModel
 from ui_kit import theme_config
@@ -20,7 +21,7 @@ from ui_kit.collapse_toggle_button import CollapseToggleButton
 from ui_kit.custom_combo_style import combo_box_stylesheet
 from ui_kit.theme import Theme
 from widgets import (
-    LockToggle, NameBox, PageBase, ToggleSwitch, ask, label_style, mark_disable, mark_input, prompt_text,
+    LockToggle, NameBox, PageBase, ToggleSwitch, ask, label_style, mark_disable, mark_enable, mark_input, prompt_text,
     switch_profile_interactive,
 )
 
@@ -40,6 +41,7 @@ class MacroRow(QWidget):
         self.page = page
         self.model: AppModel = page.model
         self.macro_id = macro["id"]
+        self.is_profile = ipe.is_input_profile(macro)
         self._recorder: ComboRecorder | None = None
         combo_css = combo_box_stylesheet(theme_config.get_settings())
 
@@ -50,11 +52,18 @@ class MacroRow(QWidget):
         self.name_box = NameBox(macro.get("name", "(unnamed)"))
         self.name_box.renamed.connect(lambda n: self.model.set_field(self.macro_id, "name", n))
         lay.addWidget(self.name_box)
+        self.type_tag = None
+        if self.is_profile:
+            self.type_tag = QLabel("input profile")
+            self.type_tag.setStyleSheet(label_style(Theme().text().darker(140)))
+            self.type_tag.setToolTip(self._profile_summary(macro))
+            lay.addWidget(self.type_tag)
         lay.addStretch(1)
 
         self.combo_btn = CustomButton(combo_text(macro.get("combo", [])))
         mark_input(self.combo_btn)   # the trigger: real input
-        self.combo_btn.setToolTip("Click, then hold your combo still to rebind it (click again to cancel)")
+        self.combo_btn.setToolTip("Click, then hold your combo still to rebind it (click again to cancel)"
+                                  + ("\nThis is the key that turns the profile on and off." if self.is_profile else ""))
         self.combo_btn.clicked.connect(self._combo_clicked)
         lay.addWidget(self.combo_btn)
 
@@ -79,7 +88,17 @@ class MacroRow(QWidget):
         mode = macro.get("repeat_mode", "none")
         self.repeat.setCurrentIndex(REPEAT_MODES.index(mode) if mode in REPEAT_MODES else 0)
         self.repeat.currentIndexChanged.connect(lambda i: self.model.set_field(self.macro_id, "repeat_mode", REPEAT_MODES[i]))
-        lay.addWidget(self.repeat)
+        self.active_btn = None
+        if self.is_profile:
+            self.repeat.hide()             # nothing repeats: the key toggles it
+            self.active_btn = CustomButton("Off")
+            self.active_btn.setToolTip("Click to turn this input profile on or off (its toggle key does the same)")
+            self.active_btn.setMinimumWidth(56)
+            self.active_btn.clicked.connect(self._active_clicked)
+            lay.addWidget(self.active_btn)
+            self.set_active_display(self.macro_id in ipe.load_active())
+        else:
+            lay.addWidget(self.repeat)
 
         self.enabled = ToggleSwitch(self.model.is_enabled(self.macro_id))
         self.enabled.setToolTip("Enabled in the current profile")
@@ -100,6 +119,30 @@ class MacroRow(QWidget):
         lay.addWidget(self.lock)
         self._apply_lock(self.lock.isChecked())
         self.sync_category_state()
+
+    @staticmethod
+    def _profile_summary(macro: dict) -> str:
+        remaps = ipe.clean_remaps(macro.get("remaps"))
+        if not remaps:
+            return "Input profile (no remaps yet -- Edit to add some)"
+        lines = [ipe.describe_remap(r) for r in remaps[:12]]
+        if len(remaps) > 12:
+            lines.append(f"… and {len(remaps) - 12} more")
+        return "Input profile:\n" + "\n".join(lines)
+
+    # -- input profile on/off
+    def set_active_display(self, on: bool) -> None:
+        if self.active_btn is None:
+            return
+        self._active = on
+        self.active_btn.setText("On" if on else "Off")
+        (mark_enable if on else mark_disable)(self.active_btn)
+
+    def _active_clicked(self) -> None:
+        ok, now, msg = ipe.set_active(self.macro_id, not getattr(self, "_active", False))
+        self.set_active_display(now)
+        if msg:
+            self.page.show_toast(msg if ok else f"Not switched: {msg}", 4000)
 
     def sync_category_state(self) -> None:
         """Dim the row while its category is switched off."""
@@ -188,6 +231,8 @@ class MacroRow(QWidget):
     def _delete(self) -> None:
         name = (self.model.find(self.macro_id) or {}).get("name", "this macro")
         if ask(self, f"Delete '{name}'?", "This can't be undone.", ["Cancel", "Delete"]) == 1:
+            if self.is_profile:
+                ipe.forget(self.macro_id)
             self.model.delete_macro(self.macro_id)
 
     def stop_threads(self) -> None:
@@ -294,6 +339,11 @@ class MacroListPage(PageBase):
         self.new_cat_btn = CustomButton("+ New Category")
         self.new_cat_btn.clicked.connect(self._new_category)
         bottom.addWidget(self.new_cat_btn)
+        self.new_profile_btn = CustomButton("+ New Input Profile")
+        self.new_profile_btn.setToolTip("A set of remaps -- any input acts as any other input or combo -- that "
+                                        "a key or a click turns on and off")
+        self.new_profile_btn.clicked.connect(lambda: open_editor(None, ipe.TYPE_INPUT_PROFILE))
+        bottom.addWidget(self.new_profile_btn)
         self.new_btn = CustomButton("+ New Macro")
         self.new_btn.clicked.connect(lambda: open_editor(None))
         bottom.addWidget(self.new_btn)
@@ -301,6 +351,12 @@ class MacroListPage(PageBase):
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(lambda: self.toast.setText(""))
+        # input profiles switched by their key (in the daemon) show up here:
+        # the state file is looked at while the page is visible
+        self._active_mtime = ipe.active_mtime()
+        self._active_timer = QTimer(self)
+        self._active_timer.setInterval(700)
+        self._active_timer.timeout.connect(self._poll_active)
 
         model.macros_changed.connect(self.refresh)
         model.categories_toggled.connect(self._category_toggled)
@@ -317,6 +373,25 @@ class MacroListPage(PageBase):
         entry when nothing's open yet."""
         self.toast.setText(message)
         self._toast_timer.start(ms)
+
+    def _poll_active(self, force: bool = False) -> None:
+        mt = ipe.active_mtime()
+        if not force and mt == self._active_mtime:
+            return
+        self._active_mtime = mt
+        active = set(ipe.load_active())
+        for row in self.rows:
+            if row.is_profile:
+                row.set_active_display(row.macro_id in active)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._poll_active(force=True)
+        self._active_timer.start()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._active_timer.stop()
 
     def _dirty(self, dirty: bool) -> None:
         self.save_btn.setVisible(dirty and not self.model.state.get("autosave"))

@@ -1,4 +1,5 @@
 #include "macro.hpp"
+#include "input_profile.hpp"
 #include "primitives.hpp"
 #include "keycodes.hpp"
 #include <algorithm>
@@ -341,6 +342,12 @@ static void start_loop(Runtime& rt, MacroRegistry& registry, Macro& macro, std::
 }
 
 void trigger_macro(Runtime& rt, MacroRegistry& registry, Macro& macro, const std::vector<std::string>& args) {
+    if (macro.type == MacroType::InputProfile) {
+        // its combo (or FIRE) switches it; a paused one still switches --
+        // pausing only makes its keys act as themselves for now
+        toggle_input_profile(rt, macro);
+        return;
+    }
     if (macro.runtime->paused.load()) {
         // Paused: nothing new starts. A looping toggle macro can still be
         // switched off (it stops where it is parked).

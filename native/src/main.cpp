@@ -29,6 +29,7 @@
 #include "pointer_accel.hpp"
 #include "privacy.hpp"
 #include "pause.hpp"
+#include "input_profile.hpp"
 #include "steam_hid.hpp"
 #include "python_embed.hpp"
 #include "runtime.hpp"
@@ -95,7 +96,10 @@ static int check_mode() {
     {
         std::shared_ptr<CompiledMacro> compiled;
         try {
-            if (json_bool(macro_def, "python_on", true)) {
+            if (parse_macro_type(macro_def) == MacroType::InputProfile) {
+                Macro m;
+                parse_input_profile(macro_def, m);
+            } else if (json_bool(macro_def, "python_on", true)) {
                 python_embed_init(rt);
                 compiled = compile_python_macro(macro_def, registry, {});
             } else {
@@ -370,6 +374,7 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> all_macro_names;
     for (const auto& macro_def : macro_defs) {
+        if (parse_macro_type(macro_def) == MacroType::InputProfile) continue;   // not callable
         all_macro_names.push_back(sanitize_macro_name(json_str(macro_def, "name", "")));
     }
     json custom_doc = load_custom_blocks();
@@ -401,8 +406,12 @@ int main(int argc, char** argv) {
                 }
             }
             m->pause_conditions = parse_pause_conditions(macro_def);
-            m->func = compile_macro_body(macro_def, registry, all_macro_names);
-            registry.set(sanitize_macro_name(m->name), m->func);
+            if (parse_macro_type(macro_def) == MacroType::InputProfile) {
+                parse_input_profile(macro_def, *m);   // no code: nothing to register
+            } else {
+                m->func = compile_macro_body(macro_def, registry, all_macro_names);
+                registry.set(sanitize_macro_name(m->name), m->func);
+            }
             macros.push_back(std::move(m));
         } catch (const std::exception& exc) {
             std::fprintf(stderr, "Skipping macro '%s': %s\n",
@@ -472,6 +481,7 @@ int main(int argc, char** argv) {
     // Blocking the input visualizer: the manual toggle (survives restarts) and ignored apps.
     privacy_load_manual(rt);
     std::thread([&rt] { run_privacy_watch(rt); }).detach();
+    restore_input_profiles(rt, macros);   // the ones left on last time
     std::thread([&rt, &macros] { run_pause_focus_watch(rt, macros); }).detach();   // pause conditions on app focus
     if (overlay_wanted(load_overlay_config())) {
         std::thread(run_overlay_helper).detach();

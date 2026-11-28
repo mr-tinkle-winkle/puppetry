@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "control_socket.hpp"
+#include "input_profile.hpp"
 #include "privacy.hpp"
 #include "primitives.hpp"
 #include <cstdio>
@@ -150,6 +151,31 @@ std::string ControlSocketServer::handle_line(const std::string& line) {
                 resp = {{"ok", true}};
             } catch (const std::exception& exc) {
                 resp = {{"ok", false}, {"error", std::string("'") + name + "' failed to start: " + exc.what()}};
+            }
+        }
+    } else if (cmd == "INPUT_PROFILE") {
+        // {"cmd": "INPUT_PROFILE", "id": "<macro id>", "state": "toggle"|"on"|"off"|"status"}
+        // no id: {"active": [ids of the input profiles that are on]}
+        std::string id = json_str(payload, "id", "");
+        std::string st = json_str(payload, "state", "status");
+        if (id.empty()) {
+            json on = json::array();
+            for (const auto& m : macros_)
+                if (m->type == MacroType::InputProfile && input_profile_is_on(rt_, *m)) on.push_back(m->id);
+            resp = {{"ok", true}, {"active", on}};
+        } else {
+            Macro* match = nullptr;
+            for (const auto& m : macros_)
+                if (m->id == id && m->type == MacroType::InputProfile) { match = m.get(); break; }
+            if (!match) {
+                resp = {{"ok", false}, {"error", "no input profile with id '" + id + "' (saved and restarted?)"}};
+            } else if (!match->enabled && st != "off" && st != "status") {
+                resp = {{"ok", false}, {"error", "'" + match->name + "' is disabled in the active profile"}};
+            } else {
+                if (st == "toggle") toggle_input_profile(rt_, *match);
+                else if (st == "on") set_input_profile(rt_, *match, true);
+                else if (st == "off") set_input_profile(rt_, *match, false);
+                resp = {{"ok", true}, {"active", input_profile_is_on(rt_, *match)}};
             }
         }
     } else {

@@ -21,6 +21,7 @@
 #include "macro.hpp"
 #include "native_vm.hpp"
 #include "pause.hpp"
+#include "input_profile.hpp"
 #include "primitives.hpp"
 #include "python_embed.hpp"
 #include "saved_vars.hpp"
@@ -749,6 +750,83 @@ static void test_config_dir_move() {
     fs::remove_all(home);
 }
 
+static void test_input_profiles() {
+    namespace fs = std::filesystem;
+    const char* old_home = std::getenv("HOME");
+    std::string keep = old_home ? old_home : "";
+    fs::path home = fs::temp_directory_path() / ("puppetry_ip_" + std::to_string(::getpid()));
+    fs::remove_all(home);
+    fs::create_directories(home / ".config" / "puppetry");
+    ::setenv("HOME", home.c_str(), 1);
+
+    json def = {{"id", "ip1"}, {"name", "Swap"}, {"type", "input_profile"},
+                {"remaps", json::array({{{"from", {"KEY_W"}}, {"to", {"KEY_S"}}},
+                                        {{"from", {"KEY_CAPSLOCK"}}, {"to", {"KEY_LEFTCTRL", "KEY_C"}}},
+                                        {{"from", {"KEY_LEFTCTRL", "KEY_Q"}}, {"to", {"KEY_LEFTALT", "KEY_F4"}}},
+                                        {{"from", {"KEY_F1"}}, {"to", json::array()}}})}};
+    CHECK(parse_macro_type(def) == MacroType::InputProfile && parse_macro_type(json{{"id", "x"}}) == MacroType::Macro,
+          "type: input_profile / default macro");
+    auto mp = std::make_unique<Macro>();
+    mp->id = "ip1";
+    mp->name = "Swap";
+    mp->enabled = true;
+    parse_input_profile(def, *mp);
+    CHECK(mp->remap_keys.size() == 3 && mp->remap_combos.size() == 1, "remaps split into keys and combos");
+    CHECK(mp->remap_keys[KEY_CAPSLOCK].size() == 2 && mp->remap_keys[KEY_F1].empty(), "combo output, key off");
+    auto bad = [](json remaps) {
+        Macro m;
+        try { parse_input_profile(json{{"type", "input_profile"}, {"remaps", remaps}}, m); } catch (const std::exception&) { return true; }
+        return false;
+    };
+    CHECK(bad(json::array({{{"from", {"KEY_NOPE"}}, {"to", {"KEY_A"}}}})), "unknown key refused");
+    CHECK(bad(json::array({{{"from", json::array()}, {"to", {"KEY_A"}}}})), "empty from refused");
+    CHECK(bad(json::array({{{"from", {"KEY_A"}}, {"to", {"KEY_B"}}}, {{"from", {"KEY_A"}}, {"to", {"KEY_C"}}}})),
+          "a key remapped twice refused");
+    CHECK(bad(json::array({{{"from", {"KEY_A", "KEY_B"}}}, {{"from", {"KEY_B", "KEY_A"}}}})), "a combo remapped twice refused");
+
+    Runtime rt;
+    MacroRegistry registry;
+    std::vector<std::unique_ptr<Macro>> macros;
+    macros.push_back(std::move(mp));
+    Macro& m = *macros[0];
+    trigger_macro(rt, registry, m);
+    CHECK(input_profile_is_on(rt, m), "trigger switches it on");
+    CHECK(load_active_input_profiles() == std::vector<std::string>{"ip1"}, "on is recorded");
+    hold(rt, KEY_W, true);
+    CHECK(!apply_act_as(rt, KEY_W, 1) && rt.synth_held.has(KEY_S), "W acts as S");
+    hold(rt, KEY_W, false);
+    apply_act_as(rt, KEY_W, 0);
+    CHECK(!rt.synth_held.has(KEY_S), "released");
+    m.runtime->paused.store(true);
+    hold(rt, KEY_W, true);
+    CHECK(apply_act_as(rt, KEY_W, 1) && !rt.synth_held.has(KEY_S), "paused: W is W");
+    hold(rt, KEY_W, false);
+    apply_act_as(rt, KEY_W, 0);
+    m.runtime->paused.store(false);
+    trigger_macro(rt, registry, m);
+    CHECK(!input_profile_is_on(rt, m) && load_active_input_profiles().empty(), "trigger again: off and recorded");
+
+    set_input_profile(rt, m, true);
+    abort_all(rt);
+    CHECK(!input_profile_is_on(rt, m), "abort drops it");
+    input_profiles_after_abort(rt, macros);
+    CHECK(!m.profile_on->load() && load_active_input_profiles().empty(), "after abort: recorded off");
+
+    set_input_profile(rt, m, true);
+    Runtime rt2;
+    macros[0]->profile_on->store(false);
+    restore_input_profiles(rt2, macros);
+    CHECK(input_profile_is_on(rt2, m), "restart: restored on");
+    Runtime rt3;
+    macros[0]->profile_on->store(false);
+    macros[0]->enabled = false;
+    restore_input_profiles(rt3, macros);
+    CHECK(!input_profile_is_on(rt3, m), "restart: a disabled one stays off");
+
+    if (keep.empty()) ::unsetenv("HOME"); else ::setenv("HOME", keep.c_str(), 1);
+    fs::remove_all(home);
+}
+
 int main() {
     test_config_dir_move();
     test_grab_handover();
@@ -759,6 +837,7 @@ int main() {
     test_focus_conditions();
     test_pause_effects();
     test_remap_profiles();
+    test_input_profiles();
     Runtime rt;
     python_embed_init(rt);
     test_saved_vars(rt);

@@ -137,6 +137,9 @@ struct CoercedArg {
 CoercedArg coerce_macro_arg(const std::string& text, ArgKind wanted);
 
 enum class RepeatMode { None, Hold, Toggle };
+// macros.json "type": "macro" (code that runs) or "input_profile" (a set
+// of remaps switched on and off by its combo, see input_profile.hpp).
+enum class MacroType { Macro, InputProfile };
 enum class TriggerEdge { Down, Up };
 
 RepeatMode parse_repeat_mode(const std::string& s);
@@ -204,7 +207,12 @@ public:
     TriggerEdge trigger_edge = TriggerEdge::Down;
     std::vector<int> combo; // resolved key/button codes
     std::vector<PauseCondition> pause_conditions;
-    std::shared_ptr<CompiledMacro> func;
+    std::shared_ptr<CompiledMacro> func;   // nullptr for an input profile
+    // ---- input profiles (type == InputProfile) ----
+    MacroType type = MacroType::Macro;
+    std::unordered_map<int, std::vector<int>> remap_keys;                       // one key -> keys
+    std::vector<std::pair<std::vector<int>, std::vector<int>>> remap_combos;    // combo -> keys
+    std::shared_ptr<std::atomic<bool>> profile_on = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<RunningMacroState> runtime = std::make_shared<RunningMacroState>();
 
     bool combo_is_subset_of(const std::vector<int>& held_set) const;

@@ -276,9 +276,10 @@ def restart_daemon_service() -> tuple[bool, str]:
     return False, f"Saved, but the daemon wouldn't restart after {RESTART_ATTEMPTS} tries: {last}"
 
 
-def send_control_command(payload: dict[str, Any], timeout: float = 3.0) -> tuple[bool, str]:
-    """Client for the daemon's JSON-line control socket (FIRE / ABORT /
-    PAUSE / RESUME -- see native/src/control_socket.cpp)."""
+def send_control_request(payload: dict[str, Any], timeout: float = 3.0) -> tuple[bool, Any]:
+    """Like send_control_command, but hands back the daemon's whole reply:
+    (True, reply dict) / (False, reply dict) when it answered, (False, error
+    text) when it couldn't be reached."""
     if not CONTROL_SOCKET.exists():
         return False, "the Puppetry daemon isn't running (no control socket found)"
     try:
@@ -294,6 +295,17 @@ def send_control_command(payload: dict[str, Any], timeout: float = 3.0) -> tuple
         resp = json.loads(raw)
     except (ValueError, TypeError):
         return False, raw or "no response from the Puppetry daemon"
+    if not isinstance(resp, dict):
+        return False, raw
+    return bool(resp.get("ok")), resp
+
+
+def send_control_command(payload: dict[str, Any], timeout: float = 3.0) -> tuple[bool, str]:
+    """Client for the daemon's JSON-line control socket (FIRE / ABORT /
+    PAUSE / RESUME / INPUT_PROFILE -- see native/src/control_socket.cpp)."""
+    ok, resp = send_control_request(payload, timeout)
+    if not isinstance(resp, dict):
+        return False, resp
     if resp.get("ok"):
         return True, resp.get("message", "OK")
     return False, resp.get("error", "unknown error")
@@ -330,6 +342,10 @@ def check_macro(macro_def: dict[str, Any]) -> tuple[bool, str]:
             return result.returncode == 0, msg or "OK"
         except Exception as exc:
             return False, f"couldn't run the macro checker: {exc}"
+    if macro_def.get("type") == "input_profile":
+        from input_profile_editor import check_remaps
+        problem = check_remaps(macro_def.get("remaps"))
+        return (False, problem) if problem else (True, "not fully checked (daemon binary not found)")
     if macro_def.get("python_on", True):
         import textwrap
         body = macro_def.get("code") or "pass"

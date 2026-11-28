@@ -682,6 +682,35 @@ separately from profiles.
   Felt's stitching is drawn without antialiasing. Full-window repaint at
   1600x1000 (offscreen): Felt 71 -> 6 ms, Scrapbook 28 -> 5 ms, the rest
   2-6 ms; block canvas 3-6 ms in every look.
+- **Session 31e: macro types; input profiles.** macros.json entries take
+  `"type": "macro"` (default; entries without it are macros) or
+  `"input_profile"`. An input profile has no code, only `"remaps":
+  [{"from": [keys], "to": [keys]}]`: a one-input `from` acts as `to` for
+  as long as it is held (remapProfile keys), a combo `from` is an
+  intercept, an empty `to` turns the input off. Daemon:
+  `native/src/input_profile.*` (`parse_input_profile` refuses unknown
+  keys, an empty `from`, the same key or combo twice; `--check` runs it).
+  On = remap profile `"input profile: <id>"` with the entry's paused flag
+  as owner, so its pause conditions suspend it. `trigger_macro` toggles it
+  (combo or `puppetry --name=`), whatever its repeat mode. On/off lives in
+  `<config dir>/input_profiles.json` (`{"active": [ids]}`): applied at
+  startup for enabled entries, rewritten on each switch; the abort key
+  turns every profile off (`input_profiles_after_abort` from the focus
+  watch's abort-epoch check; a toggle right after an abort also checks
+  `remap_profile_active`). Control socket `{"cmd": "INPUT_PROFILE", "id",
+  "state": "toggle"|"on"|"off"|"status"}` -> `{"active": bool}`; no id
+  lists the ones that are on. GUI: editor Type dropdown; for an input
+  profile the code view is replaced by `input_profile_editor.RemapEditor`
+  (rows: input -> acts as, each side typed with a key-name completer or
+  recorded; simplified names resolve to KEY_* on collect), the combo is
+  labelled Toggle key, and the repeat mode, mouse position, saved
+  variables, transcription, ignore and custom-name sections are hidden.
+  Macros page: "+ New Input Profile"; a profile row shows an "input
+  profile" tag (tooltip lists the remaps) and an On/Off button in place
+  of the repeat mode (control socket when the daemon runs, else the state
+  file); the page re-reads the state file every 0.7 s while visible, so a
+  toggle key press shows up. `cfg.send_control_request` returns the whole
+  reply. Tests: `test_pause` 139 checks, GUI 418.
 
 **Not verified on real hardware / display.** Everything above ran under
 `QT_QPA_PLATFORM=offscreen`; OBS pages were rendered in headless Chromium
@@ -691,7 +720,7 @@ the least certain part), the daemon spawning the helper under systemd,
 scan-code mapping on X11 vs Wayland (visualizer), drag feel in the block
 canvas, evdev grab/repress behaviour (now also immediate actAs, remap
 profiles and intercepts in a real game), `kdotool` mouse position and focus
-polling for pause conditions, the Roblox example's calibration in-game, `nix build`
+polling for pause conditions, input profiles in a real game, the Roblox example's calibration in-game, `nix build`
 of the flake/module, real controllers (axis ranges and trigger axes vary
 by model; GAS/BRAKE are mapped to RT/LT) and games' reaction to the virtual
 controller (it identifies as vendor 0x1234, not as an Xbox pad, so games
@@ -723,7 +752,7 @@ block; which easing recorded movement should use (`linear` today); whether the O
 `overlay.json` (mode 0600) to a keyring.
 
 **Run the checks.** GUI: `cd gui && QT_QPA_PLATFORM=offscreen python3
-test_app.py` (398 checks), `python3 test_overlay.py` (172 checks: layouts,
+test_app.py` (418 checks), `python3 test_overlay.py` (172 checks: layouts,
 scene, movement-view math, replay file, helper over HTTP/SSE with a fake daemon, fake OBS
 server, renderer + CLI, pieces/controller/source colors, transparency per
 format, align/layer, JS parity; needs ffmpeg, node optional) and

@@ -176,7 +176,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentIndex() != PAGE_EDITOR:
             crossfade_to_index(self.stack, PAGE_EDITOR)
 
-    def open_editor(self, macro_id: str | None) -> None:
+    def open_editor(self, macro_id: str | None, kind: str = "macro") -> None:
         macro = self.model.find(macro_id)
         if macro is not None and macro.get("locked"):
             return  # belt-and-braces; the row's Edit is already disabled
@@ -197,7 +197,7 @@ class MainWindow(QMainWindow):
                          ["Cancel", "Discard", "Save"], default=2)
             if choice == 0 or choice == -1 or (choice == 2 and not self.editor_page.save()):
                 return
-        self.editor_page.load_macro(macro_id)
+        self.editor_page.load_macro(macro_id, kind)
         self.nav.button(PAGE_EDITOR).setChecked(True)
         crossfade_to_index(self.stack, PAGE_EDITOR)
 

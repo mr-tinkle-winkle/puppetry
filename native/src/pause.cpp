@@ -11,6 +11,7 @@
 #include "focus.hpp"
 #include "keycodes.hpp"
 #include "primitives.hpp"
+#include "input_profile.hpp"
 
 namespace puppetry {
 
@@ -221,6 +222,7 @@ void run_pause_focus_watch(Runtime& rt, std::vector<std::unique_ptr<Macro>>& mac
         if (now_epoch != epoch) {            // the abort key: pauseWhen() rules go
             epoch = now_epoch;
             clear_runtime_pause_conditions(rt, macros);
+            input_profiles_after_abort(rt, macros);
         }
         // conditions can appear while running (pauseWhen), so this is looked at every pass
         bool any_app = false, want_title = false;

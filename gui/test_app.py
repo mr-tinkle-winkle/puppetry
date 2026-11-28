@@ -1773,6 +1773,87 @@ def main() -> int:
     w.nav.button(app.PAGE_MACROS).click()
     pump(50)
 
+    # ------------------------------------------------------------ macro types / input profiles
+    import input_profile_editor as ipe
+    check("type: entries without one are macros", ipe.macro_type({}) == "macro"
+          and ipe.macro_type({"type": "input_profile"}) == "input_profile" and ipe.macro_type({"type": "?"}) == "macro")
+    check("remap keys: split on + , and spaces, no repeats",
+          ipe.split_keys("KEY_LEFTCTRL + KEY_C,KEY_C  BTN_LEFT") == ["KEY_LEFTCTRL", "KEY_C", "BTN_LEFT"])
+    check("remap keys: simplified names resolve", ipe.resolve_names(["a", "KEY_B", "key_c"], {"a": "KEY_A"})
+          == ["KEY_A", "KEY_B", "KEY_C"])
+    check("remap check: twice is refused", ipe.check_remaps([{"from": ["KEY_A"], "to": []}, {"from": ["KEY_A"], "to": ["KEY_B"]}])
+          and ipe.check_remaps([{"from": ["KEY_A", "KEY_B"], "to": []}, {"from": ["KEY_B", "KEY_A"], "to": []}])
+          and not ipe.check_remaps([{"from": ["KEY_A"], "to": ["KEY_B"]}, {"from": ["KEY_A", "KEY_B"], "to": []}]))
+    w.open_editor(None, ipe.TYPE_INPUT_PROFILE)
+    pump(50)
+    ed = w.editor_page
+    check("new input profile: editor opens as an input profile", ed.current_type() == "input_profile"
+          and ed.right_stack.currentWidget() is ed.remap_page and ed.macro_only.isHidden()
+          and ed.repeat_row.isHidden() and ed.combo_title.text() == "Toggle key")
+    re_ = ed.remap_editor
+    check("new input profile: one empty remap row to start", len(re_.rows) == 1 and re_.remaps() == [])
+    re_.rows[0].src.edit.setText("KEY_W")
+    re_.rows[0].dst.edit.setText("KEY_S")
+    re_._add({"from": ["KEY_LEFTCTRL", "KEY_Q"], "to": ["KEY_LEFTALT", "KEY_F4"]}, emit=True)
+    re_._add({"from": ["KEY_F1"], "to": []}, emit=True)
+    re_._add({"from": [], "to": ["KEY_A"]}, emit=True)          # no input: dropped
+    ed.name_edit.setText("Swap")
+    got = ed._collect()
+    check("input profile: rows -> remaps", got.get("type") == "input_profile" and got.get("remaps") == [
+        {"from": ["KEY_W"], "to": ["KEY_S"]}, {"from": ["KEY_LEFTCTRL", "KEY_Q"], "to": ["KEY_LEFTALT", "KEY_F4"]},
+        {"from": ["KEY_F1"], "to": []}])
+    ed.macro["combo"] = ["KEY_F9"]
+    if cfg.find_binary("puppetry-daemon"):
+        re_.rows[1].dst.edit.setText("KEY_NOT_A_KEY")
+        check("input profile: an unknown key isn't saved", not ed.save() and "unknown key" in ed.error.text())
+        re_.rows[1].dst.edit.setText("KEY_LEFTALT + KEY_F4")
+    _ok = ed.save()
+    if not _ok:
+        print("SAVE ERROR:", ed.error.text())
+    check("input profile saves", _ok)
+    saved = next((m for m in cfg.load_macros()["macros"] if m.get("name") == "Swap"), None)
+    check("...as type input_profile with its remaps", saved is not None and saved.get("type") == "input_profile"
+          and len(saved.get("remaps", [])) == 3 and saved.get("combo") == ["KEY_F9"])
+    pid = saved["id"] if saved else None
+    ed.load_macro(pid)
+    check("...and loads back", ed.current_type() == "input_profile" and len(ed.remap_editor.rows) == 3
+          and ed.remap_editor.rows[1].src.edit.text() == "KEY_LEFTCTRL + KEY_Q")
+    check("loading a code macro shows the code again", (ed.load_macro("m1"), ed.right_stack.currentIndex() == 0
+          and not ed.macro_only.isHidden() and ed.combo_title.text() == "Key combo")[1])
+    check("a code macro saves as type macro", ed._collect().get("type") == "macro" and "remaps" not in ed._collect())
+    w.nav.button(app.PAGE_MACROS).click()
+    pump(50)
+    prow = next((r for r in w.macro_page.rows if r.macro_id == pid), None)
+    check("Macros page: an input profile row has an On/Off button instead of a repeat mode",
+          prow is not None and prow.active_btn is not None and prow.repeat.isHidden()
+          and prow.active_btn.text() == "Off" and prow.type_tag is not None and "KEY_W → KEY_S" in prow.type_tag.toolTip())
+    check("Macros page: code macros have no On/Off button", w.macro_page.rows[0].active_btn is None)
+    _real_req = cfg.send_control_request
+    cfg.send_control_request = lambda payload, timeout=3.0: (False, "the Puppetry daemon isn't running")
+    try:
+        prow.active_btn.click()
+        check("click with no daemon: on, written to the state file for its next start",
+              prow.active_btn.text() == "On" and pid in ipe.load_active() and "isn't running" in w.macro_page.toast.text())
+        sent = []
+        cfg.send_control_request = lambda payload, timeout=3.0: (sent.append(payload), (True, {"ok": True, "active": False}))[1]
+        prow.active_btn.click()
+        check("click with the daemon: it's asked to switch", sent == [{"cmd": "INPUT_PROFILE", "id": pid, "state": "off"}]
+              and prow.active_btn.text() == "Off")
+        cfg.send_control_request = lambda payload, timeout=3.0: (False, {"ok": False, "error": "disabled"})
+        prow.active_btn.click()
+        check("the daemon refusing: stays as it was, says why", prow.active_btn.text() == "On" if pid in ipe.load_active()
+              else prow.active_btn.text() == "Off" and "disabled" in w.macro_page.toast.text())
+    finally:
+        cfg.send_control_request = _real_req
+    ipe._write_active([pid])
+    os.utime(ipe.INPUT_PROFILES_FILE, (time.time() + 5, time.time() + 5))
+    w.macro_page._poll_active()
+    check("switched by its key elsewhere: the row follows the state file", prow.active_btn.text() == "On")
+    ipe.forget(pid)
+    check("forget drops it from the state file", pid not in ipe.load_active())
+    model.delete_macro(pid)
+    pump(20)
+
     # ------------------------------------------------------------ looks (themes)
     import themes
     from PySide6.QtGui import QColor, QFontDatabase
